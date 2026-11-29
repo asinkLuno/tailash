@@ -28,5 +28,7 @@ dist-ssr
 
 # Packaging artifacts
 /pkg/
+/packaging/src/
+/packaging/pkg/
 /squashfs-root/
 *.pkg.tar.zst

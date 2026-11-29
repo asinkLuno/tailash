@@ -1,0 +1,30 @@
+# 本地打包：先在 src-tauri/ 执行
+#   cargo build --release --features tauri/custom-protocol
+# （缺 custom-protocol 会构建成"开发模式"二进制：不嵌前端资源、启动时连
+#  devUrl http://localhost:1420，报 Could not connect to localhost）。
+# 再把产物二进制复制到本目录（packaging/）下的 tailash，然后在本目录内执行 makepkg -f。
+# 注意：makepkg 的 source 只支持 startdir 下的裸文件名（子目录路径会被剥掉目录部分）。
+pkgname=tailash
+pkgver=0.1.2
+pkgrel=2
+pkgdesc="Linux 桌面端的 mihomo 代理客户端"
+arch=(x86_64)
+url="https://github.com/asinkLuno/tailash"
+license=('MIT')
+depends=(gtk3 webkit2gtk-4.1 libsoup3 hicolor-icon-theme)
+optdepends=(
+    'mihomo: 代理内核（应用找不到时会提示用户自行下载）'
+    'polkit: TUN 模式提权授权（pkexec）'
+)
+source=(
+    "tailash"
+    "tailash.desktop"
+    "tailash.svg"
+)
+sha256sums=(SKIP SKIP SKIP)
+
+package() {
+    install -Dm755 "tailash" "$pkgdir/usr/bin/tailash"
+    install -Dm644 "tailash.desktop" "$pkgdir/usr/share/applications/tailash.desktop"
+    install -Dm644 "tailash.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/tailash.svg"
+}
