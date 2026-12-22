@@ -12,7 +12,14 @@ use serde_yaml::Value;
 /// Tailscale 相关的 IPv4 网段：CGNAT 100.64.0.0/10
 pub const TAILSCALE_V4: &str = "100.64.0.0/10";
 /// Tailscale 的 IPv6 ULA 前缀
+/// Tailscale 的 IPv6 ULA 前缀
 pub const TAILSCALE_V6: &str = "fd7a:115c:a1e0::/48";
+/// 经由 Tailscale 网卡出站的内部 direct 代理名。
+pub const TAILNET_DIRECT_PROXY: &str = "tailash-tailnet-direct";
+/// Tailscale 在 Linux 上的 TUN 网卡名。
+pub const TAILNET_INTERFACE: &str = "tailscale0";
+/// 需要经 Tailscale 子网路由访问的私有域名后缀。
+pub const TAILNET_DOMAIN_SUFFIXES: &[&str] = &["starmountain.ink"];
 /// 统一的 Fake-IP 网段（RFC 2544，与 mihomo 默认值及 TUN 198.18.0.1/30 对齐）。
 /// 不同订阅常自带冲突的网段（如 28.0.0.1/8 vs 198.18.0.1/16），共用同一 cache.db
 /// 切换订阅后旧缓存里的 IP 会落在当前 fake-ip-range 之外，导致 GeoIP(CN) 失效、国内域名误走代理。
@@ -131,13 +138,26 @@ pub fn generate(profile: &Value, socket_path: &str, tun_enabled: bool) -> Result
     cfg["log-level"] = Value::String("info".to_string());
 
     // ---- 规则头部插入 tailnet 直连 ----
-    let direct_rules: Vec<Value> = vec![
-        // tailnet 域名直连
-        Value::String("DOMAIN-SUFFIX,ts.net,DIRECT".to_string()),
-        Value::String("IP-CIDR,100.64.0.0/10,DIRECT,no-resolve".to_string()),
-        Value::String(format!("IP-CIDR,{TAILSCALE_V6},DIRECT,no-resolve")),
-        Value::String("IP-CIDR,100.100.100.100/32,DIRECT,no-resolve".to_string()),
-    ];
+    // mihomo 开启 auto-detect-interface 后，DIRECT 出站会绑定默认接口（wlan0），
+    // 绕过 Tailscale 的路由表，导致 tailnet / 子网路由不可达。
+    // 用绑定 tailscale0 的 direct 代理出站，tailnet 目标才能走 Tailscale。
+    merge_tailnet_direct_proxy(&mut cfg);
+    let mut direct_rules: Vec<Value> = TAILNET_DOMAIN_SUFFIXES
+        .iter()
+        .map(|suffix| Value::String(format!("DOMAIN-SUFFIX,{suffix},{TAILNET_DIRECT_PROXY}")))
+        .collect();
+    direct_rules.extend([
+        Value::String(format!("DOMAIN-SUFFIX,ts.net,{TAILNET_DIRECT_PROXY}")),
+        Value::String(format!(
+            "IP-CIDR,{TAILSCALE_V4},{TAILNET_DIRECT_PROXY},no-resolve"
+        )),
+        Value::String(format!(
+            "IP-CIDR,{TAILSCALE_V6},{TAILNET_DIRECT_PROXY},no-resolve"
+        )),
+        Value::String(format!(
+            "IP-CIDR,100.100.100.100/32,{TAILNET_DIRECT_PROXY},no-resolve"
+        )),
+    ]);
     match cfg["rules"] {
         Value::Sequence(ref mut seq) => {
             for (i, r) in direct_rules.into_iter().enumerate() {
@@ -153,6 +173,31 @@ pub fn generate(profile: &Value, socket_path: &str, tun_enabled: bool) -> Result
 
     let out = serde_yaml::to_string(&cfg)?;
     Ok(out)
+}
+
+fn tailnet_direct_proxy() -> Value {
+    let mut proxy = serde_yaml::Mapping::new();
+    proxy.insert(
+        Value::String("name".into()),
+        Value::String(TAILNET_DIRECT_PROXY.into()),
+    );
+    proxy.insert(Value::String("type".into()), Value::String("direct".into()));
+    proxy.insert(
+        Value::String("interface-name".into()),
+        Value::String(TAILNET_INTERFACE.into()),
+    );
+    Value::Mapping(proxy)
+}
+
+fn merge_tailnet_direct_proxy(cfg: &mut Value) {
+    if !cfg["proxies"].is_sequence() {
+        cfg["proxies"] = Value::Sequence(Vec::new());
+    }
+    let proxies = cfg["proxies"]
+        .as_sequence_mut()
+        .expect("proxies initialized as sequence");
+    proxies.retain(|p| p.get("name").and_then(Value::as_str) != Some(TAILNET_DIRECT_PROXY));
+    proxies.push(tailnet_direct_proxy());
 }
 
 fn is_gemini_listener(entry: &Value) -> bool {
@@ -227,7 +272,10 @@ fn merge_gemini_listeners(cfg: &mut Value) {
         .and_then(Value::as_sequence)
         .into_iter()
         .flatten()
-        .filter_map(|p| p.get("name").and_then(Value::as_str).map(str::to_string))
+        .filter_map(|p| {
+            let name = p.get("name").and_then(Value::as_str)?;
+            (name != TAILNET_DIRECT_PROXY).then(|| name.to_string())
+        })
         .collect();
 
     for (index, name) in proxy_names.iter().enumerate() {
@@ -262,11 +310,15 @@ mod tests {
         let n_rules = p["rules"].as_sequence().unwrap().len();
         let out = generate(&p, "/tmp/tailash-mihomo.sock", true).unwrap();
         let cfg: Value = serde_yaml::from_str(&out).unwrap();
-        assert_eq!(cfg["proxies"].as_sequence().unwrap().len(), n_proxies);
+        assert_eq!(
+            cfg["proxies"].as_sequence().unwrap().len(),
+            n_proxies + 1,
+            "应追加一个绑定 tailscale0 的内部 direct 代理"
+        );
         assert_eq!(
             cfg["rules"].as_sequence().unwrap().len(),
-            n_rules + 4,
-            "rules 应在头部追加 4 条 tailnet 直连"
+            n_rules + 5,
+            "rules 应在头部追加 5 条 tailnet 规则"
         );
     }
 
@@ -378,12 +430,27 @@ mod tests {
         let rules = cfg["rules"].as_sequence().unwrap();
         assert_eq!(
             rules[0],
-            Value::String("DOMAIN-SUFFIX,ts.net,DIRECT".into())
+            Value::String(format!(
+                "DOMAIN-SUFFIX,starmountain.ink,{TAILNET_DIRECT_PROXY}"
+            ))
         );
         assert_eq!(
             rules[1],
-            Value::String("IP-CIDR,100.64.0.0/10,DIRECT,no-resolve".into())
+            Value::String(format!("DOMAIN-SUFFIX,ts.net,{TAILNET_DIRECT_PROXY}"))
         );
+        assert_eq!(
+            rules[2],
+            Value::String(format!(
+                "IP-CIDR,100.64.0.0/10,{TAILNET_DIRECT_PROXY},no-resolve"
+            ))
+        );
+        let proxies = cfg["proxies"].as_sequence().unwrap();
+        let proxy = proxies
+            .iter()
+            .find(|p| p["name"] == TAILNET_DIRECT_PROXY)
+            .expect("tailnet direct proxy missing");
+        assert_eq!(proxy["type"], "direct");
+        assert_eq!(proxy["interface-name"], "tailscale0");
     }
 
     #[test]
