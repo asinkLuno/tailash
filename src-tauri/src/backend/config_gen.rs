@@ -134,6 +134,12 @@ pub fn generate(profile: &Value, socket_path: &str, tun_enabled: bool) -> Result
     let direct_rules: Vec<Value> = vec![
         // tailnet 域名直连
         Value::String("DOMAIN-SUFFIX,ts.net,DIRECT".to_string()),
+        // Tailscale 控制面/登录域名直连。controlplane.tailscale.com、login.tailscale.com
+        // 是 .com 域名，不被上面的 ts.net 覆盖；缺了这条它们会被兜底 MATCH 丢去走代理节点，
+        // 节点一抖 tailscale 就丢控制面连接、表现为“过一会儿断线”。
+        // 注意：自建 DERP / STUN 是裸 IP 或动态域名，且 tailscaled 以 root 运行、mihomo
+        // （普通用户 + cap_net_admin）识别不了其进程，PROCESS-NAME 规则对它们无效，故不在此处理。
+        Value::String("DOMAIN-SUFFIX,tailscale.com,DIRECT".to_string()),
         Value::String("IP-CIDR,100.64.0.0/10,DIRECT,no-resolve".to_string()),
         Value::String(format!("IP-CIDR,{TAILSCALE_V6},DIRECT,no-resolve")),
         Value::String("IP-CIDR,100.100.100.100/32,DIRECT,no-resolve".to_string()),
@@ -265,8 +271,8 @@ mod tests {
         assert_eq!(cfg["proxies"].as_sequence().unwrap().len(), n_proxies);
         assert_eq!(
             cfg["rules"].as_sequence().unwrap().len(),
-            n_rules + 4,
-            "rules 应在头部追加 4 条 tailnet 直连"
+            n_rules + 5,
+            "rules 应在头部追加 5 条 tailnet 直连"
         );
     }
 
@@ -382,6 +388,10 @@ mod tests {
         );
         assert_eq!(
             rules[1],
+            Value::String("DOMAIN-SUFFIX,tailscale.com,DIRECT".into())
+        );
+        assert_eq!(
+            rules[2],
             Value::String("IP-CIDR,100.64.0.0/10,DIRECT,no-resolve".into())
         );
     }
