@@ -70,9 +70,9 @@ yay -S mihomo    # 或 paru -S mihomo
 ## 开发
 
 ```sh
-yarn install
-yarn tauri dev      # 开发调试
-yarn tauri build    # 构建安装包
+bun install
+bun tauri dev      # 开发调试
+bun tauri build    # 构建安装包
 ```
 
 ## 技术栈

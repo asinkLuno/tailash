@@ -4,9 +4,9 @@
   "version": "0.1.2",
   "identifier": "io.github.asinkluno.tailash",
   "build": {
-    "beforeDevCommand": "yarn dev",
+    "beforeDevCommand": "bun dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "yarn build",
+    "beforeBuildCommand": "bun build",
     "frontendDist": "../dist"
   },
   "app": {
